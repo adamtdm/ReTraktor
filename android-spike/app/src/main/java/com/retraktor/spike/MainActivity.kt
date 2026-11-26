@@ -201,6 +201,10 @@ class MainActivity : Activity() {
             addView(makeButton("USB 4ch") { runUsb4chTest() })
             addView(makeButton("Split Cue") { runSplitCueTest() })
             addView(makeButton("Copy Log") { copyLogToClipboard() })
+            addView(makeButton("Jog reset") {
+                log("Jog steps before reset: ${jogText()}")
+                synchronized(jogSteps) { jogSteps.fill(0) }
+            })
         }
         root.addView(row1)
         root.addView(row2)
@@ -283,7 +287,30 @@ class MainActivity : Activity() {
         }
         val inPorts = openMidi.values.sumOf { it.inputPorts.size }
         val outPorts = openMidi.values.sumOf { it.outputPorts.size }
-        statusView.text = "MIDI: $rate msg/s (peak $peak) | dev=${openMidi.size} rx=$outPorts tx=$inPorts"
+        statusView.text = "MIDI: $rate msg/s (peak $peak) | jog steps: ${jogText()} | dev=${openMidi.size} rx=$outPorts tx=$inPorts"
+    }
+
+    /** Per-channel jog steps (CC 19, 64 = still) and each CC's last value, so a repeated CC is logged once. */
+    private val jogSteps = IntArray(16)
+    private val lastCc = HashMap<Int, Int>()
+
+    /** True when a CC needn't be logged: jog steps are counted instead, and an unchanged value is skipped. */
+    private fun quietCc(b: ByteArray): Boolean {
+        if (b.size < 3 || (b[0].toInt() and 0xF0) != 0xB0) return false
+        val ch = b[0].toInt() and 0x0F
+        val cc = b[1].toInt()
+        val v = b[2].toInt()
+        synchronized(jogSteps) {
+            if (cc == 19) {
+                jogSteps[ch] += v - 64
+                return true
+            }
+            return lastCc.put(ch * 128 + cc, v) == v
+        }
+    }
+
+    private fun jogText(): String = synchronized(jogSteps) {
+        jogSteps.withIndex().filter { it.value != 0 }.joinToString(" ") { "ch${it.index + 1}=${it.value}" }.ifEmpty { "0" }
     }
 
     private fun copyLogToClipboard() {
@@ -358,13 +385,15 @@ class MainActivity : Activity() {
                                 val parsed = synchronized(parser) { parser.parse(msg, offset, count) }
                                 for (m in parsed) {
                                     val status = m.bytes[0].toInt() and 0xF0
-                                    if (status == 0xB0 || (status == 0x90 && m.bytes[2].toInt() != 0)) {
+                                    // Pads and buttons click; a jog's stream of CCs would click hundreds of times a second.
+                                    if (status == 0x90 && m.bytes[2].toInt() != 0) {
                                         rustAudio.onMidi(receivedNanos)
                                     }
                                 }
                                 if (parsed.isNotEmpty()) {
                                     recordMidiMessages(parsed.size)
                                     for (m in parsed) {
+                                        if (quietCc(m.bytes)) continue
                                         log("MIDI[$label:p$portNum] ${m.hex} | ${m.decoded}")
                                     }
                                 } else if (count > 0) {
