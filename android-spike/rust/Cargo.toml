@@ -9,6 +9,6 @@ crate-type = ["cdylib"]
 [workspace]
 
 [target.'cfg(target_os = "android")'.dependencies]
-cpal = "=0.18.2"
+cpal = { version = "=0.18.2", features = ["realtime"] }
 jni = "0.22"
 ndk-context = "0.1"
