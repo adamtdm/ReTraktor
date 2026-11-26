@@ -4,3 +4,6 @@ build/
 app/build/
 local.properties
 *.apk
+
+rust/target/
+app/src/main/jniLibs/

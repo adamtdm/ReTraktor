@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var scrollView: ScrollView
 
     private lateinit var audioManager: AudioManager
+    private lateinit var rustAudio: RustAudio
     private var midiManager: MidiManager? = null
 
     private data class OpenMidiHandle(
@@ -119,6 +120,7 @@ class MainActivity : Activity() {
         midiManager = getSystemService(Context.MIDI_SERVICE) as? MidiManager
 
         buildUi()
+        rustAudio = RustAudio(applicationContext, ::log)
 
         log("ReTraktor Android Spike | ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
 
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         audioGen.incrementAndGet()
+        rustAudio.close()
         mainHandler.removeCallbacks(uiTick)
         runCatching { audioManager.unregisterAudioDeviceCallback(audioCallback) }
         runCatching { midiManager?.unregisterDeviceCallback(midiCallback) }
@@ -201,6 +204,14 @@ class MainActivity : Activity() {
         }
         root.addView(row1)
         root.addView(row2)
+        root.addView(LinearLayout(this).apply {
+            addView(makeButton("Rust devices") { rustAudio.devices() })
+            addView(makeButton("Rust latency MX2") { runRustTest(RustAudio.Test.MX2) })
+        })
+        root.addView(LinearLayout(this).apply {
+            addView(makeButton("Rust latency speaker") { runRustTest(RustAudio.Test.SPEAKER) })
+            addView(makeButton("Press-to-click") { runRustTest(RustAudio.Test.CLICK) })
+        })
 
         logView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -343,7 +354,14 @@ class MainActivity : Activity() {
                         val portNum = port.portNumber
                         outPort.connect(object : MidiReceiver() {
                             override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
+                                val receivedNanos = System.nanoTime()
                                 val parsed = synchronized(parser) { parser.parse(msg, offset, count) }
+                                for (m in parsed) {
+                                    val status = m.bytes[0].toInt() and 0xF0
+                                    if (status == 0xB0 || (status == 0x90 && m.bytes[2].toInt() != 0)) {
+                                        rustAudio.onMidi(receivedNanos)
+                                    }
+                                }
                                 if (parsed.isNotEmpty()) {
                                     recordMidiMessages(parsed.size)
                                     for (m in parsed) {
@@ -448,6 +466,11 @@ class MainActivity : Activity() {
 
     // --- 3. Audio tests ---
 
+    private fun runRustTest(test: RustAudio.Test) {
+        audioGen.incrementAndGet()
+        rustAudio.start(test)
+    }
+
     private fun runUsb4chTest() {
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val usbDevices = outputs.filter { isUsbAudio(it.type) }
@@ -460,6 +483,7 @@ class MainActivity : Activity() {
             return
         }
 
+        rustAudio.stop()
         val gen = audioGen.incrementAndGet()
         Thread({
             val sampleRate = chooseSampleRate(target)
@@ -562,6 +586,7 @@ class MainActivity : Activity() {
             return
         }
 
+        rustAudio.stop()
         val gen = audioGen.incrementAndGet()
         Thread({
             val sampleRate = chooseSampleRate(target)

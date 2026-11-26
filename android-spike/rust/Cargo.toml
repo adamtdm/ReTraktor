@@ -1,0 +1,14 @@
+[package]
+name = "retraktor-audio-spike"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = "=0.18.2"
+jni = "0.22"
+ndk-context = "0.1"
