@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
@@ -49,7 +49,8 @@ struct Reports {
     missed_click_reports: AtomicU64,
     xruns: AtomicU64,
     disconnected: AtomicBool,
-    failed: AtomicBool,
+    rt_denied: AtomicBool,
+    failed: Mutex<Option<String>>,
 }
 
 impl Reports {
@@ -60,7 +61,8 @@ impl Reports {
             missed_click_reports: AtomicU64::new(0),
             xruns: AtomicU64::new(0),
             disconnected: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
+            rt_denied: AtomicBool::new(false),
+            failed: Mutex::new(None),
         }
     }
 
@@ -277,8 +279,12 @@ fn open_stream(device: &Device, mode: Mode, config: StreamConfig) -> Result<Acti
             ErrorKind::Xrun => {
                 error_reports.xruns.fetch_add(1, Relaxed);
             }
+            // LowLatency refused: AAudio still plays (as perf NONE), so note it and carry on.
+            ErrorKind::RealtimeDenied => error_reports.rt_denied.store(true, Relaxed),
             ErrorKind::DeviceNotAvailable => error_reports.disconnected.store(true, Relaxed),
-            _ => error_reports.failed.store(true, Relaxed),
+            _ => {
+                let _ = error_reports.failed.lock().map(|mut f| *f = Some(error.to_string()));
+            }
         },
         None,
     )?;
@@ -376,11 +382,15 @@ fn poll() -> Option<String> {
         if session.mode == Mode::Click {
             session.collect_clicks(&mut log);
         }
-        if session.reports.disconnected.load(Relaxed) || session.reports.failed.load(Relaxed) {
+        if session.reports.rt_denied.swap(false, Relaxed) {
+            let _ = writeln!(log, "{label}: LowLatency mode denied, running as perf NONE");
+        }
+        let failed = session.reports.failed.lock().ok().and_then(|f| f.clone());
+        if session.reports.disconnected.load(Relaxed) || failed.is_some() {
             let reason = if session.reports.disconnected.load(Relaxed) {
-                "output disconnected"
+                "output disconnected".to_owned()
             } else {
-                "AAudio stream error"
+                format!("AAudio stream error: {}", failed.unwrap_or_default())
             };
             let _ = writeln!(log, "{label} stopped: {reason}");
         } else if let Some(summary) = session.reports.take_summary() {
