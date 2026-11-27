@@ -342,7 +342,8 @@ fn start(mode: Mode) -> String {
             ""
         }
     );
-    let channels = if mode == Mode::Speaker { 2 } else { 4 };
+    // MX2 at 4ch got perf NONE (~255 ms); test whether stereo gets the fast path.
+    let channels = if mode == Mode::Click { 4 } else { 2 };
     for frames in [144, 288, 576] {
         let config = StreamConfig {
             channels,
