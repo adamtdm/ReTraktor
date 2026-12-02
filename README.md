@@ -85,8 +85,8 @@
 * **15 Supported Controllers Out of the Box**:
   * **Traktor MX2** (`17CC:2420`)
   * **Traktor Kontrol S4 MK3** (`17CC:1720`) — including dual Haptic Drive™ motorized jogwheel torque FFB (`0xE0`)
-  * **Traktor Kontrol S2 MK3** (`17CC:1730`) & **S3** (`17CC:1750`)
-  * **Traktor Kontrol X1 MK1 / MK2 / MK3** (`17CC:0839`, `17CC:1220`, `17CC:1760`)
+  * **Traktor Kontrol S2 MK3** (`17CC:1730`) & **S3** (`17CC:1900`)
+  * **Traktor Kontrol X1 MK1 / MK2 / MK3** (`17CC:0839`, `17CC:1220`, `17CC:2200`)
   * **Traktor Kontrol Z1** (`17CC:1250`) & **Z1 MK2** (`17CC:2400`)
   * **Traktor Kontrol F1** (`17CC:1120`) & **D2** (`17CC:1400`)
   * **Traktor Kontrol S8** (`17CC:1370`), **S4 MK2** (`17CC:1310`), **S2 MK2** (`17CC:1320`), **S5** (`17CC:1420`)

@@ -111,6 +111,7 @@ pub struct FourDeckAudioEngine {
     pub crossfader: f32,
     pub crossfader_curve: f32,
     pub master_volume: f32,
+    pub mixer_headroom_gain: f32,
     pub maximizer: OzoneMaximizerDsp,
     pub last_master_peak: (f32, f32),
 }
@@ -135,6 +136,7 @@ impl Default for FourDeckAudioEngine {
             crossfader: 0.5,
             crossfader_curve: 0.0,
             master_volume: 0.8,
+            mixer_headroom_gain: 1.0,
             maximizer: OzoneMaximizerDsp::default(),
             last_master_peak: (0.0, 0.0),
         }
@@ -316,9 +318,10 @@ impl FourDeckAudioEngine {
         }
 
         let (fx_l, fx_r) = fx_return(post_fader);
+        let main_gain = self.master_volume * self.mixer_headroom_gain;
         let (lim_l, lim_r) = self.maximizer.process_stereo_at(
-            (master_l + fx_l) * self.master_volume,
-            (master_r + fx_r) * self.master_volume,
+            (master_l + fx_l) * main_gain,
+            (master_r + fx_r) * main_gain,
             sr as f32,
         );
         self.last_master_peak = (lim_l.abs().clamp(0.0, 1.0), lim_r.abs().clamp(0.0, 1.0));
@@ -355,6 +358,24 @@ mod tests {
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
         assert!(meter > 0.1);
+    }
+
+    #[test]
+    fn headroom_reduces_main_without_changing_cue() {
+        let mut engine = FourDeckAudioEngine::default();
+        engine.master_volume = 1.0;
+        engine.maximizer.enabled = false;
+        engine.strips[0].playing = true;
+        engine.strips[0].cue_enabled = true;
+        engine.strips[0].volume = 1.0;
+        let input = [(0.2, 0.2), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
+        let mut reference = engine.clone();
+        let mix = |engine: &mut FourDeckAudioEngine| engine.process_frame_with_fx(input, |_| (0.2, 0.2));
+        let (main, _, cue, _) = mix(&mut reference);
+        engine.mixer_headroom_gain = 10.0_f32.powf(-3.0 / 20.0);
+        let (quieter, _, same_cue, _) = mix(&mut engine);
+        assert!((20.0 * (quieter / main).log10() + 3.0).abs() < 1e-4);
+        assert_eq!(cue, same_cue);
     }
 
     /// Points measured on Traktor 4.5.1's crossfader and channel fader, in dB; ours stays within 1.5 dB of each (the sin² fit is furthest off deep in the fade).

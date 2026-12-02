@@ -839,6 +839,10 @@ impl OzoneMaximizerDsp {
         self.process_stereo_at(left, right, 48_000.0)
     }
 
+    pub fn gain_reduction_db(&self) -> f32 {
+        if self.enabled { -20.0 * self.gain.log10() } else { 0.0 }
+    }
+
     /// One frame through the limiter, delayed by the lookahead (1.5 ms) whether or not it limits.
     pub fn process_stereo_at(&mut self, left: f32, right: f32, sample_rate: f32) -> (f32, f32) {
         let left = if left.is_finite() { left } else { 0.0 };

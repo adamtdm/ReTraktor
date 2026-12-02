@@ -1891,6 +1891,7 @@ impl ReTraktorApp {
             state.fx_params = [self.fx1_param, self.fx2_param];
             state.deck_fx_assign = self.deck_fx_assign;
             state.limiter_enabled = self.preferences.limiter_enabled;
+            state.engine.mixer_headroom_gain = 10.0_f32.powf(self.preferences.mixer_headroom_db as f32 / 20.0);
 
             state.pattern_enabled = self.pattern_enabled;
             state.pattern_steps = self.pattern_steps;
@@ -4445,12 +4446,14 @@ impl ReTraktorApp {
         let mut bands = [[0.0f32; 3]; 4];
         let mut stems = [[0.0f32; 4]; 4];
         let (mut peaks, mut main) = ([0.0f32; 4], (0.0, 0.0));
+        let mut limiter_reduction_db = 0.0;
         let mut both_playing = false;
         let is_recording = self.recording.as_ref().is_some_and(|r| r.is_active());
         let mut in_key = false;
         if let Ok(state) = self.audio.shared.lock() {
             peaks = state.channel_peaks;
             main = (state.master_peak_l, state.master_peak_r);
+            limiter_reduction_db = state.limiter_reduction_db;
             both_playing = state.is_playing[0] || state.is_playing[1];
             in_key = state.loaded_tracks[0].as_ref().is_some_and(|a| {
                 state.loaded_tracks[1].as_ref().is_some_and(|b| {
@@ -4529,6 +4532,15 @@ impl ReTraktorApp {
                 size: Vec2::new(ui.available_width(), h),
             };
             mixer.show(ui);
+            if self.preferences.limiter_enabled {
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new((limiter_reduction_db / 12.0).clamp(0.0, 1.0))
+                            .desired_width(145.0)
+                            .text(format!("Limiter −{:.1} dB", limiter_reduction_db.abs())),
+                    ).on_hover_text("Master limiter gain reduction");
+                });
+            }
         });
     }
 
@@ -6273,6 +6285,7 @@ mod sync_audio {
     fn fx_units_assigns_and_limiter_reach_the_engine() {
         let mut app = ReTraktorApp::default();
         app.preferences.limiter_enabled = false;
+        app.preferences.mixer_headroom_db = -3;
         button(&mut app, "surface.left.fx.buttons.1", true);
         button(&mut app, "surface.left.fx.buttons.2", true);
         button(&mut app, "surface.right.fx.buttons.4", true);
@@ -6286,6 +6299,7 @@ mod sync_audio {
         assert_eq!(s.deck_fx_assign[1], [true, false], "deck B: right button 4 left FX 2, mixer assign joined FX 1");
         assert_eq!(s.fx_params[1], [0.1, 0.2, 0.3]);
         assert!(!s.limiter_enabled);
+        assert!((s.engine.mixer_headroom_gain - 0.707946).abs() < 1e-6);
         assert_eq!(s.engine.strips[0].filter.kind, MixerFxKind::TimeGater, "FX4 isn't Preferences slot 4");
     }
 

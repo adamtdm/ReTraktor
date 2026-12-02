@@ -134,6 +134,7 @@ pub struct PreferencesDialog {
     pub xfader_curve_idx: usize,
     pub autogain: bool,
     pub limiter_enabled: bool,
+    pub mixer_headroom_db: i32,
     pub neural_mix_eq_mode: bool,
 
     // Decks & Waveforms
@@ -224,6 +225,7 @@ impl Default for PreferencesDialog {
             xfader_curve_idx: 0, // Smooth
             autogain: true,
             limiter_enabled: true,
+            mixer_headroom_db: 0,
             four_deck_mode: false,
             low_power: false,
             waveform_color_mode: 0,
@@ -307,6 +309,7 @@ impl PreferencesDialog {
             "xfader_curve_idx": self.xfader_curve_idx,
             "autogain": self.autogain,
             "limiter_enabled": self.limiter_enabled,
+            "mixer_headroom_db": self.mixer_headroom_db,
             "lock_playing_decks": self.lock_playing_decks,
             "scan_on_startup": self.scan_on_startup,
             "analyze_new_tracks": self.analyze_new_tracks,
@@ -370,6 +373,9 @@ impl PreferencesDialog {
         if let Some(v) = u("xfader_curve_idx") { self.xfader_curve_idx = v as usize; }
         if let Some(v) = b("autogain") { self.autogain = v; }
         if let Some(v) = b("limiter_enabled") { self.limiter_enabled = v; }
+        if let Some(v @ (0 | -3 | -6 | -9 | -12)) = obj.get("mixer_headroom_db").and_then(|v| v.as_i64()) {
+            self.mixer_headroom_db = v as i32;
+        }
         if let Some(v) = b("lock_playing_decks") { self.lock_playing_decks = v; }
         if let Some(v) = b("scan_on_startup") { self.scan_on_startup = v; }
         if let Some(v) = b("analyze_new_tracks") { self.analyze_new_tracks = v; }
@@ -887,6 +893,21 @@ impl PreferencesDialog {
             "Match volume across quiet and loud tracks automatically. Applies to the next track you load. Its waveform shows the matched level.",
             |ui| {
                 crate::dot::dot_toggle(ui, &mut self.autogain, TraktorTheme::PLAY_ACTIVE(), "Auto gain");
+            },
+        );
+
+        Self::list_row(
+            ui,
+            "Mixer headroom",
+            "Reserve level for overlapping decks and effects before the master limiter.",
+            |ui| {
+                egui::ComboBox::from_id_salt("mixer_headroom")
+                    .selected_text(format!("{} dB", self.mixer_headroom_db))
+                    .show_ui(ui, |ui| {
+                        for db in [0, -3, -6, -9, -12] {
+                            ui.selectable_value(&mut self.mixer_headroom_db, db, format!("{db} dB"));
+                        }
+                    });
             },
         );
 
@@ -1889,6 +1910,7 @@ mod tests {
         let mut original = PreferencesDialog::default();
         original.sample_rate = 96000;
         original.buffer_size = 256;
+        original.mixer_headroom_db = -3;
         original.four_deck_mode = true;
         original.low_power = true;
         original.lock_playing_decks = false;
@@ -1915,6 +1937,7 @@ mod tests {
 
         assert_eq!(restored.sample_rate, 96000);
         assert_eq!(restored.buffer_size, 256);
+        assert_eq!(restored.mixer_headroom_db, -3);
         assert!(restored.four_deck_mode);
         assert!(restored.low_power);
         assert!(!restored.lock_playing_decks);

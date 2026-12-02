@@ -849,6 +849,7 @@ pub struct AudioSharedState {
     pub channel_peaks: [f32; 4],
     pub master_peak_l: f32,
     pub master_peak_r: f32,
+    pub limiter_reduction_db: f32,
     pub cue_enabled: [bool; 4],
     /// Headphone blend: 0 = cue only, 1 = main only.
     pub cue_mix: f32,
@@ -986,6 +987,7 @@ impl Default for AudioSharedState {
             channel_peaks: [0.0, 0.0, 0.0, 0.0],
             master_peak_l: 0.0,
             master_peak_r: 0.0,
+            limiter_reduction_db: 0.0,
             cue_enabled: [false, false, false, false],
             cue_mix: 0.0,
             cue_volume: 0.8,
@@ -2303,6 +2305,7 @@ impl Renderer {
         r.pattern_pitch = s.pattern_pitch;
         r.pattern_decay = s.pattern_decay;
         r.engine.master_volume = s.engine.master_volume;
+        r.engine.mixer_headroom_gain = s.engine.mixer_headroom_gain;
         r.engine.clock.bpm = s.engine.clock.bpm;
         for (mine, ui) in r.engine.strips.iter_mut().zip(&s.engine.strips) {
             mine.volume = ui.volume;
@@ -2403,6 +2406,7 @@ impl Renderer {
         s.channel_peaks = r.channel_peaks;
         s.master_peak_l = r.master_peak_l;
         s.master_peak_r = r.master_peak_r;
+        s.limiter_reduction_db = r.limiter_reduction_db;
         s.pattern_current_step = r.pattern_current_step;
         s.pattern_phase_sec = r.pattern_phase_sec;
         s.scratch_rate = r.scratch_rate;
@@ -2813,7 +2817,7 @@ impl Renderer {
             state.engine.crossfader = state.crossfader;
             state.engine.crossfader_curve = state.crossfader_curve;
             let bpm = state.engine.clock.bpm as f32;
-            let (mut ml, mut mr, cl, cr) = state.engine.process_frame_with_fx(deck_samples, |post_fader| {
+            let (ml, mr, cl, cr) = state.engine.process_frame_with_fx(deck_samples, |post_fader| {
                 let (mut delta_l, mut delta_r) = (0.0, 0.0);
                 let (mut both_l, mut both_r) = (0.0, 0.0);
                 for (d, (l, r)) in post_fader.into_iter().enumerate() {
@@ -2838,10 +2842,10 @@ impl Renderer {
                 }
                 // Decks assigned to both units had dry attenuated twice (-m0 - m1); restore m0*m1 so dry stays (1-m0)(1-m1) >= 0.
                 let comp = mix[0] * mix[1];
-                (delta_l + both_l * comp, delta_r + both_r * comp)
+                // Feed Pattern Player into the main bus before the limiter.
+                (delta_l + both_l * comp + pat_sample, delta_r + both_r * comp + pat_sample)
             });
-            ml = (ml + pat_sample).clamp(-1.0, 1.0);
-            mr = (mr + pat_sample).clamp(-1.0, 1.0);
+            let (ml, mr) = (ml.clamp(-1.0, 1.0), mr.clamp(-1.0, 1.0));
 
             if let Some(tap) = rec.as_deref_mut() {
                 tap.push(ml, mr);
@@ -2878,6 +2882,7 @@ impl Renderer {
         }
         state.master_peak_l = state.engine.last_master_peak.0;
         state.master_peak_r = state.engine.last_master_peak.1;
+        state.limiter_reduction_db = state.engine.maximizer.gain_reduction_db();
     }
 }
 
@@ -3780,6 +3785,26 @@ mod tests {
         assert!(peak(&mut r) < 1.0);
         shared.lock().unwrap().limiter_enabled = false;
         assert_eq!(peak(&mut r), 1.0);
+    }
+
+    #[test]
+    fn pattern_player_reaches_the_master_limiter() {
+        let (shared, _, mut r) = playing_deck();
+        {
+            let mut s = shared.lock().unwrap();
+            s.engine.master_volume = 10.0;
+            s.pattern_enabled = true;
+            s.pattern_steps = [[true; 16]; 4];
+            s.pattern_volume = 1.0;
+        }
+        for _ in 0..8 {
+            let out = block(&mut r);
+            assert!(out.iter().all(|sample| sample.abs() < 1.0));
+        }
+        assert!(shared.lock().unwrap().limiter_reduction_db > 0.0);
+        shared.lock().unwrap().engine.master_volume = 0.0;
+        block(&mut r); // Drain the limiter's lookahead.
+        assert!(block(&mut r).iter().all(|&sample| sample == 0.0));
     }
 
     #[test]
