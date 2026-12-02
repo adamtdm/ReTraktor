@@ -3778,6 +3778,55 @@ mod tests {
     }
 
     #[test]
+    fn deck_delay_echoes_after_the_channel_fader_closes() {
+        for enabled in [false, true] {
+            let (shared, _, mut r) = playing_deck();
+            {
+                let mut s = shared.lock().unwrap();
+                s.limiter_enabled = false;
+                s.deck_fx_assign[0] = [false, true]; // FX2 is the Dual Delay.
+                s.fx_enabled[1] = enabled;
+            }
+            for _ in 0..64 {
+                block(&mut r);
+            }
+            shared.lock().unwrap().engine.strips[0].volume = 0.0;
+            block(&mut r); // The fader's own ramp.
+            // The first echo lands up to a beat later: listen for 1.5 s after the cut.
+            let echoed = (0..560).any(|_| block(&mut r).iter().any(|&x| x.abs() > 1e-4));
+            assert_eq!(echoed, enabled);
+        }
+    }
+
+    /// A deck on both FX units has its dry replaced by both, not subtracted twice: two full-wet low-pass
+    /// filters leave a 440 Hz tone near silent, where a doubled subtraction would play it back inverted.
+    #[test]
+    fn deck_on_both_fx_units_keeps_its_dry_level() {
+        let peak = |both: bool| {
+            let (shared, _, mut r) = playing_deck();
+            {
+                let mut s = shared.lock().unwrap();
+                s.limiter_enabled = false;
+                s.deck_fx_assign[0] = [true, both];
+                s.fx_kind = [MixerFxKind::Filter; 2];
+                s.fx_params = [[0.0, 0.5, 0.5]; 2]; // Filter knob fully low-pass.
+                s.fx_dry_wet = [1.0; 2];
+                s.fx_enabled = [true; 2];
+            }
+            for _ in 0..64 {
+                block(&mut r);
+            }
+            block(&mut r).into_iter().map(f32::abs).fold(0.0, f32::max)
+        };
+        let (dry, _, mut r) = playing_deck();
+        dry.lock().unwrap().limiter_enabled = false;
+        let reference = block(&mut r).into_iter().map(f32::abs).fold(0.0, f32::max);
+        assert!(reference > 0.1);
+        assert!(peak(false) < reference * 0.05);
+        assert!(peak(true) < reference * 0.1);
+    }
+
+    #[test]
     fn master_limiter_can_be_bypassed() {
         let (shared, _, mut r) = playing_deck();
         shared.lock().unwrap().engine.master_volume = 100.0;
