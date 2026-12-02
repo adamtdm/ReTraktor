@@ -100,6 +100,9 @@ pub struct ChannelStrip {
     pub eq: MixerEqModel,
     pub isolator: ThreeBandIsolator,
     pub filter: BipolarFilter,
+    /// The same filter and EQ for a part of the deck sent to the FX on its own (stem FX sends).
+    pub send_filter: BipolarFilter,
+    pub send_isolator: ThreeBandIsolator,
 }
 
 /// 4-Deck real-time audio mixing engine producing stereo `Master L/R` and `Headphone Cue L/R`.
@@ -132,6 +135,8 @@ impl Default for FourDeckAudioEngine {
                 eq: MixerEqModel::default(),
                 isolator: ThreeBandIsolator::default(),
                 filter: BipolarFilter::default(),
+                send_filter: BipolarFilter::default(),
+                send_isolator: ThreeBandIsolator::default(),
             }),
             crossfader: 0.5,
             crossfader_curve: 0.0,
@@ -265,13 +270,15 @@ impl FourDeckAudioEngine {
 
     /// Processes a single stereo frame across all 4 decks, returning `(master_l, master_r, cue_l, cue_r)`.
     pub fn process_frame(&mut self, deck_inputs: [(f32, f32); 4]) -> (f32, f32, f32, f32) {
-        self.process_frame_with_fx(deck_inputs, |_| (0.0, 0.0))
+        self.process_frame_with_fx(deck_inputs, [None; 4], |_| (0.0, 0.0))
     }
 
-    /// Adds a stereo FX return from the post-fader deck signals before master gain and limiting.
+    /// Adds a stereo FX return before master gain and limiting. `fx_return` gets each deck's FX send post-fader:
+    /// the whole deck, or only `fx_sends[deck]` (part of the deck input) through the deck's own filter and EQ.
     pub fn process_frame_with_fx(
         &mut self,
         deck_inputs: [(f32, f32); 4],
+        fx_sends: [Option<(f32, f32)>; 4],
         fx_return: impl FnOnce([(f32, f32); 4]) -> (f32, f32),
     ) -> (f32, f32, f32, f32) {
         let sr = self.routing.sample_rate as f64;
@@ -315,6 +322,13 @@ impl FourDeckAudioEngine {
             post_fader[i] = (pre_l * post_gain, pre_r * post_gain);
             master_l += post_fader[i].0;
             master_r += post_fader[i].1;
+            if let Some((send_l, send_r)) = fx_sends[i] {
+                (strip.send_filter.kind, strip.send_filter.knob, strip.send_filter.enabled) =
+                    (strip.filter.kind, strip.filter.knob, strip.filter.enabled);
+                let (fl, fr) = strip.send_filter.process_at(send_l, send_r, sr as f32, self.clock.bpm as f32);
+                let (sl, sr_) = strip.send_isolator.process_stereo(self.routing.sample_rate, fl, fr, g_lo, g_mid, g_hi);
+                post_fader[i] = (sl * post_gain, sr_ * post_gain);
+            }
         }
 
         let (fx_l, fx_r) = fx_return(post_fader);
@@ -370,7 +384,7 @@ mod tests {
         engine.strips[0].volume = 1.0;
         let input = [(0.2, 0.2), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
         let mut reference = engine.clone();
-        let mix = |engine: &mut FourDeckAudioEngine| engine.process_frame_with_fx(input, |_| (0.2, 0.2));
+        let mix = |engine: &mut FourDeckAudioEngine| engine.process_frame_with_fx(input, [None; 4], |_| (0.2, 0.2));
         let (main, _, cue, _) = mix(&mut reference);
         engine.mixer_headroom_gain = 10.0_f32.powf(-3.0 / 20.0);
         let (quieter, _, same_cue, _) = mix(&mut engine);

@@ -862,6 +862,8 @@ pub struct AudioSharedState {
     keylock_engaged: [bool; 4],
     /// The callback's eases; on the shared side only their `requested` flags are used, as requests.
     jump_ease: [JumpEase; 4],
+    /// Callback side only: the same ease for the stems sent to the FX on their own.
+    send_ease: [JumpEase; 4],
     /// Shared side only: forget the deck's ease at the next handoff (applied before a later request).
     jump_ease_reset: [bool; 4],
     /// Callback side only: decks this copy stopped at the end of their track and hasn't yet told the shared state.
@@ -997,6 +999,7 @@ impl Default for AudioSharedState {
             keylocks: Default::default(),
             keylock_engaged: [false; 4],
             jump_ease: [JumpEase::default(); 4],
+            send_ease: [JumpEase::default(); 4],
             jump_ease_reset: [false; 4],
             stopped_at_end: [false; 4],
             play_requests: [0; 4],
@@ -2299,6 +2302,7 @@ impl Renderer {
         }
         r.stem_volumes = s.stem_volumes;
         r.stem_muted = s.stem_muted;
+        r.stem_fx_send = s.stem_fx_send;
         r.pattern_enabled = s.pattern_enabled;
         r.pattern_steps = s.pattern_steps;
         r.pattern_volume = s.pattern_volume;
@@ -2608,6 +2612,7 @@ impl Renderer {
 
         for f in 0..frames {
             let mut deck_samples: [(f32, f32); 4] = [(0.0, 0.0); 4];
+            let mut fx_sends = [None; 4];
 
             for d in 0..4 {
                 let scratching = state.scratch_active[d] || state.scratch_ramping[d];
@@ -2743,13 +2748,34 @@ impl Renderer {
                         (raw_l, raw_r)
                     };
 
+                    // With any stem's FX send on, only the sent stems go to the deck's FX; none on sends the whole deck.
+                    let sends = state.stem_fx_send[d];
+                    let sent = true_stems.filter(|_| sends.contains(&true)).map(|((d_l, d_r), (b_l, b_r), (o_l, o_r), (v_l, v_r))| {
+                        let gains = [g_drums, g_bass, g_inst, g_voc];
+                        let g = |s: usize| if sends[s] { gains[s] } else { 0.0 };
+                        (
+                            d_l * g(0) + b_l * g(1) + o_l * g(2) + v_l * g(3),
+                            d_r * g(0) + b_r * g(1) + o_r * g(2) + v_r * g(3),
+                        )
+                    });
+                    if sent.is_some() {
+                        state.send_ease[d].requested |= state.jump_ease[d].requested;
+                    } else {
+                        state.send_ease[d] = JumpEase::default();
+                    }
+
                     let (stem_l, stem_r) = state.jump_ease[d].next((stem_l, stem_r), sr, keylock_on);
 
                     // 2. Channel gain times the track's auto gain (the 3-band EQ runs in the mixer engine).
                     let gain = (state.channel_gain[d] * 2.0).clamp(0.0, 2.0) * auto_gain;
                     deck_samples[d] = (stem_l * gain, stem_r * gain);
+                    if let Some(sent) = sent {
+                        let (l, r) = state.send_ease[d].next(sent, sr, keylock_on);
+                        fx_sends[d] = Some((l * gain, r * gain));
+                    }
                 } else {
                     state.jump_ease[d] = JumpEase::default();
+                    state.send_ease[d] = JumpEase::default();
                 }
 
                 advance_playhead(state, d, advance_dt);
@@ -2817,7 +2843,7 @@ impl Renderer {
             state.engine.crossfader = state.crossfader;
             state.engine.crossfader_curve = state.crossfader_curve;
             let bpm = state.engine.clock.bpm as f32;
-            let (ml, mr, cl, cr) = state.engine.process_frame_with_fx(deck_samples, |post_fader| {
+            let (ml, mr, cl, cr) = state.engine.process_frame_with_fx(deck_samples, fx_sends, |post_fader| {
                 let (mut delta_l, mut delta_r) = (0.0, 0.0);
                 let (mut both_l, mut both_r) = (0.0, 0.0);
                 for (d, (l, r)) in post_fader.into_iter().enumerate() {
@@ -3775,6 +3801,34 @@ mod tests {
             shared.lock().unwrap().engine.master_volume = 0.0;
             assert!(block(&mut r).iter().all(|&x| x == 0.0));
         }
+    }
+
+    /// With a stem's FX send on, only the sent stems reach the deck's FX; with none on, the whole deck does.
+    #[test]
+    fn stem_fx_sends_pick_what_the_deck_fx_hears() {
+        let render = |fx: bool, sends: [bool; 4]| {
+            let mut track = tone_track(440.0, 48_000, 12.0);
+            let silence = Some(Arc::new(vec![0.0; track.pcm_stereo.len()]));
+            track.pcm_drums = Some(Arc::new(track.pcm_stereo.to_vec()));
+            (track.pcm_bass, track.pcm_other, track.pcm_vocals) = (silence.clone(), silence.clone(), silence);
+            let shared = Arc::new(Mutex::new(AudioSharedState::default()));
+            {
+                let mut s = shared.lock().unwrap();
+                s.loaded_tracks[0] = Some(track);
+                s.playhead_sec[0] = 1.0;
+                s.is_playing[0] = true;
+                s.limiter_enabled = false;
+                s.fx_enabled[0] = fx; // FX1, the reverb, which deck 1 is assigned to.
+                s.stem_fx_send[0] = sends;
+            }
+            let mut r = Renderer::new(shared, Arc::default(), Arc::default());
+            (0..32).flat_map(|_| block(&mut r)).collect::<Vec<_>>()
+        };
+        let dry = render(false, [false; 4]);
+        assert!(dry.iter().any(|x| x.abs() > 0.1));
+        assert_eq!(render(true, [false, false, false, true]), dry, "only the silent vocals are sent: the drums stay dry");
+        assert_ne!(render(true, [true, false, false, false]), dry);
+        assert_ne!(render(true, [false; 4]), dry);
     }
 
     #[test]
